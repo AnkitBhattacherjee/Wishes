@@ -1372,6 +1372,9 @@ export function MailboxModal({
                 type="button"
                 onClick={() => {
                   onClose();
+                  if (typeof window !== "undefined" && window.location.search) {
+                    window.history.replaceState(null, "", window.location.pathname + "#/");
+                  }
                   window.location.hash = "#/";
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-white text-xs font-bold shadow-md border border-pink-300/50 backdrop-blur-xl transition-all cursor-pointer hover:scale-105 active:scale-95 bg-gradient-to-r from-pink-500/90 via-rose-500/90 to-purple-500/90"

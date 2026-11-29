@@ -298,6 +298,9 @@ export default function OriginalScrapbookApp({
                     </button>
                     <button
                       onClick={() => {
+                        if (typeof window !== "undefined" && window.location.search) {
+                          window.history.replaceState(null, "", window.location.pathname + "#/");
+                        }
                         window.location.hash = "#/";
                       }}
                       className="flex items-center gap-1.5 bg-gradient-to-r from-pink-500 via-rose-500 to-purple-500 text-white px-3.5 py-1.5 rounded-full shadow-sm text-xs font-bold hover:opacity-95 transition cursor-pointer"

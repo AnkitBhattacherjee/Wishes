@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -352,9 +352,15 @@ export default function RoomPage() {
   const viewParam = searchParams.get("view") || hashSearch?.get("view");
   const isReceiver = Boolean(
     (giftParam && !editParam) ||
-      viewParam === "receiver" ||
-      (!editParam && project.isSealed && !project.editToken)
+      viewParam === "receiver"
   );
+
+  const handleCreateOwn = useCallback(() => {
+    if (typeof window !== "undefined" && window.location.search) {
+      window.history.replaceState(null, "", window.location.pathname + "#/");
+    }
+    navigate("/");
+  }, [navigate]);
 
   const projectRef = useRef(project);
   useEffect(() => {
@@ -370,8 +376,7 @@ export default function RoomPage() {
     const targetId =
       searchParams.get("id") ||
       hashQuery?.get("id") ||
-      giftParam ||
-      (project.supabaseId || project.projectId);
+      giftParam;
     if (!targetId) return;
     loadCloudGiftProject(targetId)
       .then((loaded) => {
@@ -383,7 +388,7 @@ export default function RoomPage() {
         preloadProjectAudios(loaded);
       })
       .catch(() => {});
-  }, [giftParam, project.projectId, project.supabaseId, location.search, location.hash]);
+  }, [giftParam, location.search, location.hash]);
 
   // Preload all audio assets into browser cache for seamless instant playback
   useEffect(() => {
@@ -1286,7 +1291,7 @@ export default function RoomPage() {
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
-              onClick={() => navigate("/")}
+              onClick={handleCreateOwn}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-pink-500 via-rose-500 to-purple-500 hover:from-pink-600 hover:to-purple-600 text-white font-['Poppins',sans-serif] font-semibold text-xs shadow-[0_4px_20px_rgba(244,114,182,0.4)] backdrop-blur-xl border border-white/20 transition-all cursor-pointer"
               title="Create your own personalized wish surprise ✨"
             >
@@ -1563,7 +1568,7 @@ export default function RoomPage() {
                   ) : (
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => navigate("/")}
+                        onClick={handleCreateOwn}
                         className="px-3.5 py-1.5 rounded-full font-['Poppins',sans-serif] text-xs font-semibold text-[#785460] bg-white/80 hover:bg-white border border-pink-200/80 shadow-xs hover:shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
                         title="Craft your own surprise"
                       >

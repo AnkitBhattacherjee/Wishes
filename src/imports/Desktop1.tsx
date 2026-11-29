@@ -678,8 +678,11 @@ function WishForm() {
           occasion={occasion}
           onClick={() => {
             if (name && occasion && relationship) {
+              if (typeof window !== "undefined" && window.location.search) {
+                window.history.replaceState(null, "", window.location.pathname + "#/wish");
+              }
               navigate("/wish", {
-                state: { name, occasion, relationship },
+                state: { name, occasion, relationship, isNew: true },
               });
             }
           }}
@@ -692,18 +695,25 @@ function WishForm() {
 export default function Desktop() {
   const navigate = useNavigate();
 
-  // If a gift link is opened at root (e.g. ?gift=...), navigate directly to /wish
+  // If an explicit gift link or shared project link is opened at root (e.g. ?id=... or ?gift=...), redirect to /wish
   useEffect(() => {
-    let gift: string | null = null;
-    if (typeof window !== "undefined") {
-      gift = new URLSearchParams(window.location.search).get("gift");
-      if (!gift && window.location.hash.includes("?")) {
-        const hashQuery = window.location.hash.substring(window.location.hash.indexOf("?"));
-        gift = new URLSearchParams(hashQuery).get("gift");
-      }
-    }
-    if (gift) {
-      navigate(`/wish?gift=${gift}`, { replace: true });
+    if (typeof window === "undefined") return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashQuery = window.location.hash.includes("?")
+      ? new URLSearchParams(window.location.hash.substring(window.location.hash.indexOf("?")))
+      : null;
+    const gift = searchParams.get("gift") || hashQuery?.get("gift");
+    const id = searchParams.get("id") || hashQuery?.get("id");
+    const view = searchParams.get("view") || hashQuery?.get("view");
+    const edit = searchParams.get("edit") || hashQuery?.get("edit");
+
+    if (id || gift) {
+      const params = new URLSearchParams();
+      if (id) params.set("id", id);
+      if (gift) params.set("gift", gift);
+      if (view) params.set("view", view);
+      if (edit) params.set("edit", edit);
+      navigate(`/wish?${params.toString()}`, { replace: true });
     }
   }, [navigate]);
 

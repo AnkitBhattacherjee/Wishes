@@ -555,6 +555,9 @@ function WishModal({
                         if (onCreateOwn) {
                           onCreateOwn();
                         } else {
+                          if (typeof window !== "undefined" && window.location.search) {
+                            window.history.replaceState(null, "", window.location.pathname + "#/");
+                          }
                           window.location.hash = "#/";
                         }
                       }}
@@ -614,45 +617,97 @@ function WishModal({
 export default function WishPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const routeState = location.state as { name?: string; occasion?: string; relationship?: string } | null;
+  const routeState = location.state as { name?: string; occasion?: string; relationship?: string; isNew?: boolean } | null;
+
+  const handleCreateOwn = useCallback(() => {
+    if (typeof window !== "undefined" && window.location.search) {
+      window.history.replaceState(null, "", window.location.pathname + "#/");
+    }
+    navigate("/");
+  }, [navigate]);
+
   const [project, setProject] = useState<GiftProject>(() => {
     const loaded = loadGiftProject();
 
-    // Check if the current URL or project is an existing gift link or receiver view
+    // Check if the current URL has an explicit project target or receiver view
     const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const hashParams = typeof window !== "undefined" && window.location.hash.includes("?")
       ? new URLSearchParams(window.location.hash.substring(window.location.hash.indexOf("?")))
       : null;
-    const hasTargetLink = Boolean(
-      searchParams?.get("id") || hashParams?.get("id") ||
-      searchParams?.get("gift") || hashParams?.get("gift") ||
-      searchParams?.get("view") === "receiver" || hashParams?.get("view") === "receiver" ||
-      loaded.isSealed
-    );
+    const targetId =
+      searchParams?.get("id") ||
+      hashParams?.get("id") ||
+      searchParams?.get("gift") ||
+      hashParams?.get("gift");
+    const isExplicitReceiver =
+      searchParams?.get("view") === "receiver" ||
+      hashParams?.get("view") === "receiver";
 
-    // ONLY start fresh from routeState if we are creating a brand new wish from the homepage
-    if (!hasTargetLink && routeState && (routeState.name || routeState.occasion || routeState.relationship)) {
-      const shouldStartFresh =
-        loaded.isSealed ||
-        Boolean(loaded.supabaseId) ||
-        (loaded.recipient && loaded.recipient !== "Someone" && loaded.recipient !== routeState.name);
-      const base = shouldStartFresh ? emptyProject() : loaded;
+    // 1. If user came from greeting form on Desktop to create a new wish, ALWAYS start 100% fresh!
+    if (routeState && (routeState.name || routeState.occasion || routeState.relationship || routeState.isNew)) {
+      const fresh = emptyProject();
       const next: GiftProject = {
-        ...base,
-        projectId: shouldStartFresh ? crypto.randomUUID() : base.projectId,
-        editToken: shouldStartFresh ? newToken() : base.editToken,
+        ...fresh,
+        projectId: crypto.randomUUID(),
+        editToken: newToken(),
+        recipient: routeState.name || fresh.recipient,
+        occasion: routeState.occasion || fresh.occasion,
+        relationship: routeState.relationship || fresh.relationship,
         isSealed: false,
-        supabaseId: shouldStartFresh ? null : base.supabaseId,
-        cloudUrl: shouldStartFresh ? null : base.cloudUrl,
-        recipient: routeState.name || base.recipient,
-        occasion: routeState.occasion || base.occasion,
-        relationship: routeState.relationship || base.relationship,
+        supabaseId: null,
+        cloudUrl: null,
         isHydrated: true,
       };
       return saveGiftProject(next);
     }
+
+    // 2. If viewing a specific shared/target project link
+    if (targetId || isExplicitReceiver) {
+      return loaded;
+    }
+
+    // 3. Opening root / blank wish page without target ID:
+    // If the cached local project is already sealed, uploaded to Supabase, or has an old recipient,
+    // start with a clean, blank project where everything is fresh.
+    if (!loaded || loaded.isSealed || loaded.supabaseId || (loaded.recipient && loaded.recipient !== "Someone")) {
+      const fresh = emptyProject();
+      const next: GiftProject = {
+        ...fresh,
+        projectId: crypto.randomUUID(),
+        editToken: newToken(),
+        isSealed: false,
+        supabaseId: null,
+        cloudUrl: null,
+        isHydrated: true,
+      };
+      return saveGiftProject(next);
+    }
+
     return loaded;
   });
+
+  // Re-sync if user navigates with new greeting form state while component is mounted
+  useEffect(() => {
+    if (routeState && (routeState.name || routeState.occasion || routeState.relationship || routeState.isNew)) {
+      const fresh = emptyProject();
+      const next: GiftProject = {
+        ...fresh,
+        projectId: crypto.randomUUID(),
+        editToken: newToken(),
+        recipient: routeState.name || fresh.recipient,
+        occasion: routeState.occasion || fresh.occasion,
+        relationship: routeState.relationship || fresh.relationship,
+        isSealed: false,
+        supabaseId: null,
+        cloudUrl: null,
+        isHydrated: true,
+      };
+      setProject(saveGiftProject(next));
+      setHasSaved(false);
+      setHasChanges(false);
+    }
+  }, [location.key]);
+
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isJournalOpen, setIsJournalOpen] = useState(false);
   const [isMailboxOpen, setIsMailboxOpen] = useState(false);
@@ -668,7 +723,7 @@ export default function WishPage() {
   const [isBadgeDismissed, setIsBadgeDismissed] = useState(false);
   const headerInputRef = useRef<HTMLInputElement>(null);
 
-  // Check if viewing via the receiver's link (gift token present without edit token, or sealed project)
+  // Check if viewing via the receiver's link (gift token present without edit token, or receiver view param)
   const searchParams = new URLSearchParams(location.search);
   const hashSearch =
     typeof window !== "undefined" && window.location.hash.includes("?")
@@ -679,8 +734,7 @@ export default function WishPage() {
   const viewParam = searchParams.get("view") || hashSearch?.get("view");
   const isReceiver = Boolean(
     (giftParam && !editParam) ||
-    viewParam === "receiver" ||
-    (!editParam && project.isSealed && !project.editToken)
+    viewParam === "receiver"
   );
 
   useEffect(() => {
@@ -754,7 +808,7 @@ export default function WishPage() {
       searchParams.get("id") ||
       hashQuery?.get("id") ||
       (giftParam && /^[a-zA-Z0-9_-]{10,40}$/i.test(giftParam) ? giftParam : null);
-    const cloudParam = searchParams.get("cloud") || hashQuery?.get("cloud") || project.cloudUrl || undefined;
+    const cloudParam = searchParams.get("cloud") || hashQuery?.get("cloud");
 
     if (!targetId && !cloudParam) return;
     setCloudStatus("loading");
@@ -777,7 +831,7 @@ export default function WishPage() {
         }
       })
       .catch(() => setCloudStatus("error"));
-  }, [giftParam, project.projectId, location.search, location.hash, isReceiver]);
+  }, [giftParam, location.search, location.hash, isReceiver]);
 
   // Automatically start background retrieval/prefetching for all gift audio files
   // (Celebration room custom song, mailbox songs & voice memos) as soon as the sealed link is opened
@@ -1219,7 +1273,7 @@ export default function WishPage() {
             className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full cursor-pointer border border-pink-300/60 shadow-[0_4px_18px_rgba(244,114,182,0.35)] backdrop-blur-md transition-all bg-gradient-to-r from-pink-500 via-rose-500 to-purple-500 hover:from-pink-600 hover:to-purple-600 text-white font-['Poppins',sans-serif] text-xs font-semibold hover:shadow-lg"
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.96 }}
-            onClick={() => navigate("/")}
+            onClick={handleCreateOwn}
             title="Create your own birthday or celebration surprise for someone special ✨"
           >
             <Sparkles size={13} className="text-yellow-200" />
@@ -1517,7 +1571,7 @@ export default function WishPage() {
           transition={{ delay: 0.8, duration: 0.6 }}
         >
           <button
-            onClick={() => navigate("/")}
+            onClick={handleCreateOwn}
             className="px-4 py-2 rounded-full flex items-center gap-2 bg-white/85 hover:bg-white text-[#7a4856] hover:text-pink-600 border border-pink-200/80 shadow-[0_4px_20px_rgba(236,72,153,0.15)] backdrop-blur-md font-['Poppins',sans-serif] text-xs font-semibold cursor-pointer transition-all hover:scale-105 active:scale-95"
             title="Make a custom surprise for your friends & loved ones"
           >
@@ -1552,7 +1606,7 @@ export default function WishPage() {
         isReceiver={isReceiver}
         onCreateOwn={() => {
           setIsModalOpen(false);
-          navigate("/");
+          handleCreateOwn();
         }}
       />
 

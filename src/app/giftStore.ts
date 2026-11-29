@@ -374,8 +374,8 @@ export function loadGiftProject(): GiftProject {
     }
   }
 
-  // 2. If viewing local project that matches targetId (or sender testing their own link in the same browser)
-  if (localSaved && (!targetId || localSaved.projectId === targetId || localSaved.supabaseId === targetId)) {
+  // 2. If viewing local project that matches explicit targetId (or sender testing their own link in the same browser)
+  if (targetId && localSaved && (localSaved.projectId === targetId || localSaved.supabaseId === targetId)) {
     if (isReceiverView) {
       return { ...localSaved, isSealed: true };
     }
@@ -395,8 +395,14 @@ export function loadGiftProject(): GiftProject {
     }
   }
 
-  // If creator has a local saved project and no explicit other ID was requested
-  if (localSaved && !targetId) {
+  // 3. If NO target ID and NO shared token is in the link:
+  // User is opening the app to start a new wish.
+  // If the locally saved project is already sealed, uploaded to cloud, or has an old recipient,
+  // do NOT load it! Start with a clean, blank project where everything is fresh.
+  if (!targetId && !shared) {
+    if (!localSaved || localSaved.isSealed || localSaved.supabaseId || (localSaved.recipient && localSaved.recipient !== "Someone")) {
+      return emptyProject();
+    }
     return localSaved;
   }
 
