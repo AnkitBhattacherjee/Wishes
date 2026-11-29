@@ -347,6 +347,7 @@ export default function RoomPage() {
     typeof window !== "undefined" && window.location.hash.includes("?")
       ? new URLSearchParams(window.location.hash.substring(window.location.hash.indexOf("?")))
       : null;
+  const idParam = searchParams.get("id") || hashSearch?.get("id");
   const giftParam = searchParams.get("gift") || hashSearch?.get("gift");
   const editParam = searchParams.get("edit") || hashSearch?.get("edit");
   const viewParam = searchParams.get("view") || hashSearch?.get("view");
@@ -944,12 +945,31 @@ export default function RoomPage() {
   };
 
   const handleReturnToWish = () => {
-    const targetId = idParam || project.supabaseId || project.projectId || giftParam;
+    setShowWishCard(false);
+    const searchParams = new URLSearchParams(location.search);
+    const hashSearch =
+      typeof window !== "undefined" && window.location.hash.includes("?")
+        ? new URLSearchParams(window.location.hash.substring(window.location.hash.indexOf("?")))
+        : null;
+
+    const currentId =
+      idParam ||
+      searchParams.get("id") ||
+      hashSearch?.get("id") ||
+      project.supabaseId ||
+      project.projectId ||
+      giftParam ||
+      null;
+
+    const currentGift = giftParam || searchParams.get("gift") || hashSearch?.get("gift");
+    const currentEdit = editParam || searchParams.get("edit") || hashSearch?.get("edit");
+    const currentView = viewParam || searchParams.get("view") || hashSearch?.get("view");
+
     const params = new URLSearchParams();
-    if (targetId) params.set("id", targetId);
-    if (isReceiver || viewParam === "receiver") params.set("view", "receiver");
-    if (editParam) params.set("edit", editParam);
-    if (giftParam && !targetId) params.set("gift", giftParam);
+    if (currentId) params.set("id", currentId);
+    if (isReceiver || currentView === "receiver") params.set("view", "receiver");
+    if (currentEdit) params.set("edit", currentEdit);
+    if (currentGift && !currentId) params.set("gift", currentGift);
 
     const query = params.toString() ? `?${params.toString()}` : "";
     navigate(`/wish${query}`);
