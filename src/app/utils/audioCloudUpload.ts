@@ -11,7 +11,7 @@ async function uploadToCatbox(file: File | Blob, fileName: string): Promise<stri
   formData.append("reqtype", "fileupload");
   formData.append("fileToUpload", file, fileName);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 14000);
+  const timer = setTimeout(() => controller.abort(), 3000);
 
   try {
     const res = await fetch("https://catbox.moe/user/api.php", {
@@ -37,7 +37,7 @@ async function uploadToLitterbox(file: File | Blob, fileName: string): Promise<s
   formData.append("time", "72h");
   formData.append("fileToUpload", file, fileName);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 3000);
 
   try {
     const res = await fetch("https://litterbox.catbox.moe/resources/internals/api.php", {
@@ -61,7 +61,7 @@ async function uploadToTmpFiles(file: File | Blob, fileName: string): Promise<st
   const formData = new FormData();
   formData.append("file", file, fileName);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 3000);
 
   try {
     const res = await fetch("https://tmpfiles.org/api/v1/upload", {
@@ -148,5 +148,16 @@ export async function uploadAudioToCloud(file: File | Blob, originalName?: strin
     }
   }
 
-  throw new Error("Unable to upload audio to cloud storage. Please check your internet connection or use a YouTube/audio link.");
+  // Reliable fallback: Encode directly to self-contained audio data URL
+  // Stored permanently inside the Supabase Edge Function KV Store project JSON
+  try {
+    const reader = new FileReader();
+    return await new Promise<string>((resolve, reject) => {
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  } catch {
+    throw new Error("Unable to upload audio to cloud storage. Please check your internet connection or use a YouTube/audio link.");
+  }
 }

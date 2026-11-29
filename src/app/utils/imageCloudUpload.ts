@@ -82,7 +82,7 @@ async function uploadToCatbox(blob: Blob, fileName: string): Promise<string> {
   formData.append("userhash", "");
   formData.append("fileToUpload", blob, fileName);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+  const timer = setTimeout(() => controller.abort(), 3000);
 
   try {
     const res = await fetch("https://catbox.moe/user/api.php", {

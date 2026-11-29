@@ -17,6 +17,8 @@ import {
   syncProjectToCloud,
   isSupabaseConfigured,
   imageFileToDataUrl,
+  emptyProject,
+  newToken,
   type GiftProject,
   type CloudStatus,
 } from "../giftStore";
@@ -615,7 +617,21 @@ export default function WishPage() {
   const routeState = location.state as { name?: string; occasion?: string; relationship?: string } | null;
   const [project, setProject] = useState<GiftProject>(() => {
     const loaded = loadGiftProject();
-    if (routeState && (routeState.name || routeState.occasion || routeState.relationship)) {
+
+    // Check if the current URL or project is an existing gift link or receiver view
+    const searchParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const hashParams = typeof window !== "undefined" && window.location.hash.includes("?")
+      ? new URLSearchParams(window.location.hash.substring(window.location.hash.indexOf("?")))
+      : null;
+    const hasTargetLink = Boolean(
+      searchParams?.get("id") || hashParams?.get("id") ||
+      searchParams?.get("gift") || hashParams?.get("gift") ||
+      searchParams?.get("view") === "receiver" || hashParams?.get("view") === "receiver" ||
+      loaded.isSealed
+    );
+
+    // ONLY start fresh from routeState if we are creating a brand new wish from the homepage
+    if (!hasTargetLink && routeState && (routeState.name || routeState.occasion || routeState.relationship)) {
       const shouldStartFresh =
         loaded.isSealed ||
         Boolean(loaded.supabaseId) ||

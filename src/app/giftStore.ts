@@ -183,7 +183,7 @@ const reportCloudStatus = (status: CloudStatus) => {
   window.dispatchEvent(new CustomEvent<CloudStatus>("wish-cloud-status", { detail: status }));
 };
 
-const newToken = () => {
+export const newToken = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
@@ -264,13 +264,13 @@ export function encodeSharedProject(project: GiftProject): string {
         if (cleaned.voiceUrl && (cleaned.voiceUrl.startsWith("blob:") || cleaned.voiceUrl.startsWith("idb:"))) cleaned.voiceUrl = "";
         if (cleaned.audioUrl && (cleaned.audioUrl.startsWith("blob:") || cleaned.audioUrl.startsWith("idb:"))) cleaned.audioUrl = "";
 
-        if (cleaned.photoUrl && cleaned.photoUrl.startsWith("data:") && cleaned.photoUrl.length > 50000) {
+        if (cleaned.photoUrl && cleaned.photoUrl.startsWith("data:") && cleaned.photoUrl.length > 5000000) {
           cleaned.photoUrl = "";
         }
-        if (cleaned.voiceUrl && cleaned.voiceUrl.startsWith("data:") && cleaned.voiceUrl.length > 50000) {
+        if (cleaned.voiceUrl && cleaned.voiceUrl.startsWith("data:") && cleaned.voiceUrl.length > 10000000) {
           cleaned.voiceUrl = "";
         }
-        if (cleaned.audioUrl && cleaned.audioUrl.startsWith("data:") && cleaned.audioUrl.length > 50000) {
+        if (cleaned.audioUrl && cleaned.audioUrl.startsWith("data:") && cleaned.audioUrl.length > 10000000) {
           cleaned.audioUrl = "";
         }
         return cleaned;
@@ -568,26 +568,14 @@ export async function ensureMediaCloudUrls(project: GiftProject): Promise<GiftPr
           blob = await res.blob();
         }
         if (blob) {
-          // 1. First try cloud storage upload for a clean public HTTPS URL
-          let cloudUrl: string | null = null;
-          try {
-            cloudUrl = await uploadAudioToCloud(blob, updated.customSongName || "custom-song.mp3");
-          } catch { }
-
-          if (cloudUrl && cloudUrl.startsWith("http")) {
-            updated.customSongUrl = cloudUrl;
-            hasChanges = true;
-          } else if (blob.size <= 12 * 1024 * 1024) {
-            // 2. Direct base64 data URL embed into Supabase KV payload
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsDataURL(blob);
-            });
-            updated.customSongUrl = dataUrl;
-            hasChanges = true;
-          }
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          updated.customSongUrl = dataUrl;
+          hasChanges = true;
         }
       } catch (e) {
         console.warn("[ensureMediaCloudUrls] Failed to resolve custom song:", e);
@@ -615,30 +603,18 @@ export async function ensureMediaCloudUrls(project: GiftProject): Promise<GiftPr
               blob = await res.blob();
             }
             if (blob) {
-              // 1. Try public cloud upload first for clean streaming HTTPS URL
-              let cloudUrl: string | null = null;
-              try {
-                cloudUrl = await uploadAudioToCloud(blob, `${nextItem.id || nextItem.puppetId || "voice"}.mp3`);
-              } catch { }
-
-              if (cloudUrl && cloudUrl.startsWith("http")) {
-                nextItem.voiceUrl = cloudUrl;
-                if (nextItem.audioUrl) nextItem.audioUrl = cloudUrl;
-                itemChanged = true;
-                hasChanges = true;
-              } else if (blob.size <= 10 * 1024 * 1024) {
-                // 2. Fallback: Base64 data URL embedded directly into Supabase KV payload
-                const dataUrl = await new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(reader.result as string);
-                  reader.onerror = reject;
-                  reader.readAsDataURL(blob);
-                });
-                nextItem.voiceUrl = dataUrl;
-                if (nextItem.audioUrl) nextItem.audioUrl = dataUrl;
-                itemChanged = true;
-                hasChanges = true;
+              const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result as string);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+              nextItem.voiceUrl = dataUrl;
+              if (nextItem.audioUrl && (nextItem.audioUrl.startsWith("idb:") || nextItem.audioUrl.startsWith("blob:"))) {
+                nextItem.audioUrl = dataUrl;
               }
+              itemChanged = true;
+              hasChanges = true;
             }
           } catch (e) {
             console.warn(`[ensureMediaCloudUrls] Failed to resolve mailbox voice [${item.id}]:`, e);
@@ -658,47 +634,30 @@ export async function ensureMediaCloudUrls(project: GiftProject): Promise<GiftPr
               blob = await res.blob();
             }
             if (blob) {
-              let cloudUrl: string | null = null;
-              try {
-                cloudUrl = await uploadAudioToCloud(blob, `${nextItem.id || nextItem.puppetId || "song"}.mp3`);
-              } catch { }
-
-              if (cloudUrl && cloudUrl.startsWith("http")) {
-                nextItem.audioUrl = cloudUrl;
-                itemChanged = true;
-                hasChanges = true;
-              } else if (blob.size <= 10 * 1024 * 1024) {
-                const dataUrl = await new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(reader.result as string);
-                  reader.onerror = reject;
-                  reader.readAsDataURL(blob);
-                });
-                nextItem.audioUrl = dataUrl;
-                itemChanged = true;
-                hasChanges = true;
-              }
+              const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result as string);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              });
+              nextItem.audioUrl = dataUrl;
+              itemChanged = true;
+              hasChanges = true;
             }
           } catch (e) {
             console.warn(`[ensureMediaCloudUrls] Failed to resolve mailbox audio [${item.id}]:`, e);
           }
         }
 
-        // Resolve photoUrl if blob: or local image
-        if (nextItem.photoUrl && nextItem.photoUrl.startsWith("blob:")) {
+        // Resolve photoUrl if blob: or idb:
+        if (nextItem.photoUrl && (nextItem.photoUrl.startsWith("blob:") || nextItem.photoUrl.startsWith("idb:"))) {
           try {
-            const res = await fetch(nextItem.photoUrl);
-            const imgBlob = await res.blob();
-            let cloudImgUrl: string | null = null;
-            try {
-              cloudImgUrl = await uploadImageToCloud(imgBlob);
-            } catch { }
-
-            if (cloudImgUrl && cloudImgUrl.startsWith("http")) {
-              nextItem.photoUrl = cloudImgUrl;
-              itemChanged = true;
-              hasChanges = true;
-            } else {
+            let imgBlob: Blob | null = null;
+            if (nextItem.photoUrl.startsWith("blob:")) {
+              const res = await fetch(nextItem.photoUrl);
+              imgBlob = await res.blob();
+            }
+            if (imgBlob) {
               const compressed = await imageFileToDataUrl(imgBlob);
               nextItem.photoUrl = compressed;
               itemChanged = true;

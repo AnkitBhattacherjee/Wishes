@@ -18,12 +18,15 @@ import {
   Disc,
   ExternalLink,
   Edit3,
+  Save,
+  Loader2,
 } from "lucide-react";
 import {
   DEFAULT_MAILBOX_ITEMS,
   uploadGiftFile,
   imageFileToDataUrl,
   syncProjectToCloud,
+  persistGiftProject,
   type MailboxBubbleItem,
   type MailboxBubbleType,
   type MailboxTheme,
@@ -190,8 +193,8 @@ export function MailboxModal({
   };
 
   /**
-   * After a successful cloud upload, call this to sync the updated items
-   * to the parent project AND push a fresh project JSON to Catbox.
+   * After any change or upload, call this to sync the updated items
+   * to the parent project AND push a fresh project JSON to Supabase database.
    */
   const syncItemsToCloud = async (resolvedItems: MailboxBubbleItem[]) => {
     if (!project || !onProjectSync) return;
@@ -201,6 +204,122 @@ export function MailboxModal({
       onProjectSync(synced);
     } catch (e) {
       console.warn("[MailboxModal] syncItemsToCloud failed:", e);
+    }
+  };
+
+  const [isSavingMailbox, setIsSavingMailbox] = useState(false);
+
+  const resolveAllItemsMedia = async (currentItems: MailboxBubbleItem[]): Promise<MailboxBubbleItem[]> => {
+    return Promise.all(
+      currentItems.map(async (item) => {
+        const resolved = { ...item };
+        // 1. Resolve photo blob:
+        if (resolved.photoUrl && resolved.photoUrl.startsWith("blob:")) {
+          try {
+            const res = await fetch(resolved.photoUrl);
+            const b = await res.blob();
+            resolved.photoUrl = await imageFileToDataUrl(b);
+          } catch {}
+        }
+        // 2. Resolve voice blob: or idb:
+        const voiceSrc = resolved.voiceUrl || (resolved.type === "voice" ? resolved.audioUrl : null);
+        if (voiceSrc && (voiceSrc.startsWith("idb:") || voiceSrc.startsWith("blob:"))) {
+          try {
+            let b: Blob | null = null;
+            if (voiceSrc.startsWith("idb:")) {
+              b = await getAudioBlob(voiceSrc.replace("idb:", ""));
+            } else {
+              const res = await fetch(voiceSrc);
+              b = await res.blob();
+            }
+            if (b) {
+              const dUrl = await new Promise<string>((res, rej) => {
+                const r = new FileReader();
+                r.onload = () => res(r.result as string);
+                r.onerror = rej;
+                r.readAsDataURL(b);
+              });
+              resolved.voiceUrl = dUrl;
+              if (resolved.audioUrl && (resolved.audioUrl.startsWith("idb:") || resolved.audioUrl.startsWith("blob:"))) {
+                resolved.audioUrl = dUrl;
+              }
+            }
+          } catch {}
+        }
+        // 3. Resolve audio blob: or idb:
+        if (resolved.audioUrl && (resolved.audioUrl.startsWith("idb:") || resolved.audioUrl.startsWith("blob:"))) {
+          try {
+            let b: Blob | null = null;
+            if (resolved.audioUrl.startsWith("idb:")) {
+              b = await getAudioBlob(resolved.audioUrl.replace("idb:", ""));
+            } else {
+              const res = await fetch(resolved.audioUrl);
+              b = await res.blob();
+            }
+            if (b) {
+              const dUrl = await new Promise<string>((res, rej) => {
+                const r = new FileReader();
+                r.onload = () => res(r.result as string);
+                r.onerror = rej;
+                r.readAsDataURL(b);
+              });
+              resolved.audioUrl = dUrl;
+            }
+          } catch {}
+        }
+        return resolved;
+      })
+    );
+  };
+
+  const handleQuickSaveMailbox = async () => {
+    setIsSavingMailbox(true);
+    showToast("Saving all notes & media to database... ⏳");
+    try {
+      const resolved = await resolveAllItemsMedia(internalItemsRef.current);
+      updateItems(resolved);
+      if (project) {
+        const nextProject: GiftProject = {
+          ...project,
+          mailboxItems: resolved,
+        };
+        const synced = await persistGiftProject(nextProject, true);
+        if (onProjectSync) onProjectSync(synced);
+      }
+      showToast("🎉 All notes & media saved to database! 💾✨");
+    } catch (err) {
+      console.warn("Mailbox save failed:", err);
+      showToast("Saved locally. Could not sync with database.");
+    } finally {
+      setIsSavingMailbox(false);
+    }
+  };
+
+  const handleSaveAndSealMailbox = async () => {
+    setIsSavingMailbox(true);
+    showToast("Saving all files & sealing surprise... 💌✨");
+    try {
+      const resolved = await resolveAllItemsMedia(internalItemsRef.current);
+      updateItems(resolved);
+      if (project) {
+        const nextProject: GiftProject = {
+          ...project,
+          mailboxItems: resolved,
+          isSealed: true,
+          sealedAt: Date.now(),
+        };
+        const synced = await persistGiftProject(nextProject, true);
+        if (onProjectSync) onProjectSync(synced);
+      }
+      showToast("🎉 Sealed & saved to database! Opening link... 💌");
+      if (onOpenShareModal) {
+        onOpenShareModal();
+      }
+    } catch (err) {
+      console.warn("Mailbox seal failed:", err);
+      if (onOpenShareModal) onOpenShareModal();
+    } finally {
+      setIsSavingMailbox(false);
     }
   };
 
@@ -455,57 +574,46 @@ export function MailboxModal({
     setIsUploadingPuppetAudio(true);
 
     try {
+      showToast("Encoding audio track... 🎵");
       const fileName = file.name.replace(/\.[^/.]+$/, "");
       const storageKey = `puppet_audio_${activeItem.id || activeItem.puppetId || Date.now()}`;
 
       // 1. Immediately cache in IndexedDB for permanent local persistence
       await saveAudioBlob(storageKey, file);
 
-      // 2. Play immediately for zero-lag instant audio feedback
-      const localPlaybackUrl = URL.createObjectURL(file);
+      // 2. Encode to standalone data URL
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error);
+        reader.onload = () => resolve(reader.result as string);
+        reader.readAsDataURL(file);
+      });
 
-      let base64Fallback: string | null = null;
-      if (file.size <= 10 * 1024 * 1024) {
-        try {
-          base64Fallback = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = () => reject(reader.error);
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(file);
-          });
-        } catch {}
-      }
-
-      const tempItem: MailboxBubbleItem = {
+      const updatedItem: MailboxBubbleItem = {
         ...activeItem,
         songSource: "audio",
-        audioUrl: base64Fallback || `idb:${storageKey}`,
+        audioUrl: dataUrl,
         youtubeUrl: undefined,
         youtubeId: undefined,
         artist: fileName,
       };
 
-      // Set active item with playable local URL so the sender hears it right away
-      setActiveItem({
-        ...tempItem,
-        audioUrl: localPlaybackUrl,
-      });
+      setActiveItem(updatedItem);
 
-      updateItems((prevItems) => {
-        const exists = prevItems.some(
-          (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-        );
-        return exists
-          ? prevItems.map((i) =>
-              i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                ? tempItem
-                : i
-            )
-          : [...prevItems, tempItem];
-      });
+      const exists = items.some(
+        (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+      );
+      const updated = exists
+        ? items.map((i) =>
+            i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+              ? updatedItem
+              : i
+          )
+        : [...items, updatedItem];
 
-      showToast("Audio saved! 🎵✨");
-      setIsUploadingPuppetAudio(false);
+      updateItems(updated);
+      await syncItemsToCloud(updated);
+      showToast("🎉 Audio saved & synced to database! 🎵✨");
 
       // Auto-play for sender immediately
       setTimeout(() => {
@@ -516,35 +624,6 @@ export function MailboxModal({
           setIsPlayingAudio(true);
         }
       }, 100);
-
-      // 3. Upload to cloud storage in background
-      (async () => {
-        try {
-          const cloudUrl = await uploadGiftFile(file);
-          if (cloudUrl && cloudUrl.startsWith("http")) {
-            const cloudItem: MailboxBubbleItem = {
-              ...tempItem,
-              audioUrl: cloudUrl,
-            };
-            setActiveItem((curr) =>
-              curr && (curr.id === activeItem.id || (activeItem.puppetId && curr.puppetId === activeItem.puppetId))
-                ? { ...cloudItem, audioUrl: cloudUrl }
-                : curr
-            );
-            const resolvedItems = internalItemsRef.current.map((i) =>
-              i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                ? cloudItem
-                : i
-            );
-            updateItems(resolvedItems);
-            showToast("🎉 Audio synced to cloud! Receiver can hear it too ✨");
-            console.log("[Puppet Audio] Synced to cloud:", cloudUrl);
-            await syncItemsToCloud(resolvedItems);
-          }
-        } catch (uploadErr) {
-          console.warn("[Puppet Audio] Background audio cloud upload deferred/failed:", uploadErr);
-        }
-      })();
     } catch (err) {
       console.error("[Puppet Audio] Unexpected error:", err);
       showToast("Could not process this audio file. Please try another MP3 or audio format.");
@@ -591,54 +670,43 @@ export function MailboxModal({
           ? `voice_note_${activeItem.id || activeItem.puppetId || Date.now()}`
           : `puppet_audio_${activeItem.id || activeItem.puppetId || Date.now()}`;
 
-        // 1. Immediately cache in IndexedDB
+        // 1. Immediately cache in IndexedDB for 0ms instant playback
         await saveAudioBlob(storageKey, audioBlob);
 
-        // 2. Playable preview for sender immediately
-        const localBlobUrl = URL.createObjectURL(audioBlob);
+        // 2. Encode directly to self-contained data URL
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(reader.error);
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(audioBlob);
+        });
 
-        let base64Fallback: string | null = null;
-        if (audioBlob.size <= 10 * 1024 * 1024) {
-          try {
-            base64Fallback = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onerror = () => reject(reader.error);
-              reader.onload = () => resolve(reader.result as string);
-              reader.readAsDataURL(audioBlob);
-            });
-          } catch {}
-        }
-
-        const tempItem: MailboxBubbleItem = {
+        const updatedItem: MailboxBubbleItem = {
           ...activeItem,
           type: isVoiceType ? "voice" : activeItem.type,
-          voiceUrl: isVoiceType ? (base64Fallback || `idb:${storageKey}`) : activeItem.voiceUrl,
+          voiceUrl: isVoiceType ? dataUrl : activeItem.voiceUrl,
           voiceDuration: isVoiceType ? recordedSec : activeItem.voiceDuration,
-          audioUrl: base64Fallback || `idb:${storageKey}`,
+          audioUrl: dataUrl,
           songSource: isVoiceType ? undefined : "audio",
           artist: isVoiceType ? "Personal Voice Whisper" : "Recorded Voice Dedication 🎙️",
         };
 
-        setActiveItem({
-          ...tempItem,
-          voiceUrl: isVoiceType ? localBlobUrl : tempItem.voiceUrl,
-          audioUrl: localBlobUrl,
-        });
+        setActiveItem(updatedItem);
 
-        updateItems((prevItems) => {
-          const exists = prevItems.some(
-            (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-          );
-          return exists
-            ? prevItems.map((i) =>
-                i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                  ? tempItem
-                  : i
-              )
-            : [...prevItems, tempItem];
-        });
+        const exists = internalItemsRef.current.some(
+          (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+        );
+        const updated = exists
+          ? internalItemsRef.current.map((i) =>
+              i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+                ? updatedItem
+                : i
+            )
+          : [...internalItemsRef.current, updatedItem];
 
-        showToast("Voice recorded! 🎙️✨");
+        updateItems(updated);
+        await syncItemsToCloud(updated);
+        showToast("🎉 Voice recorded & saved to database! 🎙️✨");
 
         // Auto-play for sender immediately
         setTimeout(() => {
@@ -649,35 +717,6 @@ export function MailboxModal({
             setIsPlayingAudio(true);
           }
         }, 100);
-
-        // 3. Upload to cloud storage in background
-        (async () => {
-          try {
-            const cloudUrl = await uploadGiftFile(audioBlob, audioBlob.type);
-            if (cloudUrl && cloudUrl.startsWith("http")) {
-              const cloudItem: MailboxBubbleItem = {
-                ...tempItem,
-                voiceUrl: isVoiceType ? cloudUrl : tempItem.voiceUrl,
-                audioUrl: cloudUrl,
-              };
-              setActiveItem((curr) =>
-                curr && (curr.id === activeItem.id || (activeItem.puppetId && curr.puppetId === activeItem.puppetId))
-                  ? { ...cloudItem, voiceUrl: isVoiceType ? cloudUrl : curr.voiceUrl, audioUrl: cloudUrl }
-                  : curr
-              );
-              const resolvedItems = internalItemsRef.current.map((i) =>
-                i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                  ? cloudItem
-                  : i
-              );
-              updateItems(resolvedItems);
-              showToast("🎉 Voice note synced to cloud! Receiver can hear it ✨");
-              await syncItemsToCloud(resolvedItems);
-            }
-          } catch (uploadErr) {
-            console.warn("[Puppet Voice] Background upload deferred/failed:", uploadErr);
-          }
-        })();
       };
 
       mediaRecorder.start();
@@ -708,51 +747,42 @@ export function MailboxModal({
     if (!file || !activeItem) return;
     setIsUploadingPuppetAudio(true);
     try {
+      showToast("Encoding voice recording... 🎙️");
       const storageKey = `voice_note_${activeItem.id || activeItem.puppetId || Date.now()}`;
       await saveAudioBlob(storageKey, file);
-      const localBlobUrl = URL.createObjectURL(file);
 
-      let base64Fallback: string | null = null;
-      if (file.size <= 10 * 1024 * 1024) {
-        try {
-          base64Fallback = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = () => reject(reader.error);
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(file);
-          });
-        } catch {}
-      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error);
+        reader.onload = () => resolve(reader.result as string);
+        reader.readAsDataURL(file);
+      });
 
-      const tempItem: MailboxBubbleItem = {
+      const updatedItem: MailboxBubbleItem = {
         ...activeItem,
         type: "voice",
-        voiceUrl: base64Fallback || `idb:${storageKey}`,
+        voiceUrl: dataUrl,
         voiceDuration: 12,
-        audioUrl: base64Fallback || `idb:${storageKey}`,
-        artist: "Personal Voice Whisper",
+        audioUrl: dataUrl,
+        artist: file.name ? file.name.replace(/\.[^/.]+$/, "") : "Personal Voice Whisper",
       };
 
-      setActiveItem({
-        ...tempItem,
-        voiceUrl: localBlobUrl,
-        audioUrl: localBlobUrl,
-      });
+      setActiveItem(updatedItem);
 
-      updateItems((prevItems) => {
-        const exists = prevItems.some(
-          (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-        );
-        return exists
-          ? prevItems.map((i) =>
-              i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                ? tempItem
-                : i
-            )
-          : [...prevItems, tempItem];
-      });
+      const exists = internalItemsRef.current.some(
+        (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+      );
+      const updated = exists
+        ? internalItemsRef.current.map((i) =>
+            i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
+              ? updatedItem
+              : i
+          )
+        : [...internalItemsRef.current, updatedItem];
 
-      showToast("Voice memo attached! 🎙️✨");
+      updateItems(updated);
+      await syncItemsToCloud(updated);
+      showToast("🎉 Voice note saved & synced to database! 🎙️✨");
 
       // Auto-play for sender immediately
       setTimeout(() => {
@@ -763,36 +793,8 @@ export function MailboxModal({
           setIsPlayingAudio(true);
         }
       }, 100);
-
-      // Upload to cloud storage in background
-      (async () => {
-        try {
-          const cloudUrl = await uploadGiftFile(file);
-          if (cloudUrl && cloudUrl.startsWith("http")) {
-            const cloudItem: MailboxBubbleItem = {
-              ...tempItem,
-              voiceUrl: cloudUrl,
-              audioUrl: cloudUrl,
-            };
-            setActiveItem((curr) =>
-              curr && (curr.id === activeItem.id || (activeItem.puppetId && curr.puppetId === activeItem.puppetId))
-                ? { ...cloudItem, voiceUrl: cloudUrl, audioUrl: cloudUrl }
-                : curr
-            );
-            const resolvedItems = internalItemsRef.current.map((i) =>
-              i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
-                ? cloudItem
-                : i
-            );
-            updateItems(resolvedItems);
-            showToast("🎉 Voice note synced to cloud! Receiver can hear it ✨");
-            await syncItemsToCloud(resolvedItems);
-          }
-        } catch (uploadErr) {
-          console.warn("[Voice Upload Sync]", uploadErr);
-        }
-      })();
-    } catch {
+    } catch (err) {
+      console.error("[Puppet Voice] Error:", err);
       showToast("Could not process this audio file. Please choose another voice memo.");
     } finally {
       setIsUploadingPuppetAudio(false);
@@ -806,47 +808,31 @@ export function MailboxModal({
     if (!file || !activeItem) return;
     setIsUploadingCardPhoto(true);
     try {
-      // 1. Immediate local preview for zero-lag UI response
-      const localPreview = URL.createObjectURL(file);
-      const tempItem: MailboxBubbleItem = {
-        ...activeItem,
-        photoUrl: localPreview,
-      };
-      setActiveItem(tempItem);
-
-      // 2. Upload to Supabase cloud storage (same Edge Function as Scrapbook)
-      let finalUrl = "";
-      try {
-        finalUrl = await uploadGiftFile(file);
-      } catch (cloudErr) {
-        console.warn("Cloud photo upload fallback to local compression:", cloudErr);
-        finalUrl = await imageFileToDataUrl(file);
-      }
+      showToast("Compressing & saving photo... 📸");
+      const compressedDataUrl = await imageFileToDataUrl(file, 1200, 0.82);
 
       const updatedItem: MailboxBubbleItem = {
         ...activeItem,
-        photoUrl: finalUrl,
+        photoUrl: compressedDataUrl,
       };
       setActiveItem(updatedItem);
 
-      const exists = items.some(
+      const exists = internalItemsRef.current.some(
         (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
       );
       const updated = exists
-        ? items.map((i) =>
+        ? internalItemsRef.current.map((i) =>
             i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
               ? updatedItem
               : i
           )
-        : [...items, updatedItem];
+        : [...internalItemsRef.current, updatedItem];
+
       updateItems(updated);
-      showToast(
-        finalUrl.startsWith("http")
-          ? "🎉 Photo saved to cloud! Receiver can view it ✨"
-          : "📸 Photo saved! (Cloud upload pending)"
-      );
       await syncItemsToCloud(updated);
+      showToast("🎉 Photo saved & synced to database! 📸✨");
     } catch (err) {
+      console.error("[Card Photo] Error:", err);
       showToast("Could not process this photo. Please choose another image.");
     } finally {
       setIsUploadingCardPhoto(false);
@@ -860,19 +846,13 @@ export function MailboxModal({
     if (!file) return;
     setIsUploadingEditPhoto(true);
     try {
-      const localPreview = URL.createObjectURL(file);
-      setEditCardPhotoUrl(localPreview);
-      const cloudUrl = await uploadGiftFile(file);
-      setEditCardPhotoUrl(cloudUrl);
+      showToast("Processing photo... 📸");
+      const compressed = await imageFileToDataUrl(file, 1200, 0.82);
+      setEditCardPhotoUrl(compressed);
       showToast("Photo attached to memory! 📸✨");
     } catch (err) {
-      try {
-        const compressed = await imageFileToDataUrl(file);
-        setEditCardPhotoUrl(compressed);
-        showToast("Photo attached! 📸");
-      } catch {
-        showToast("Could not process this image.");
-      }
+      console.error("[Edit Photo] Error:", err);
+      showToast("Could not process this image. Please try another photo.");
     } finally {
       setIsUploadingEditPhoto(false);
       if (e.target) e.target.value = "";
@@ -880,7 +860,7 @@ export function MailboxModal({
   };
 
   // Handle saving image URL or caption on active card
-  const handleSaveCardPhoto = () => {
+  const handleSaveCardPhoto = async () => {
     if (!activeItem) return;
     const url = cardPhotoUrlInput.trim();
     const caption = cardPhotoCaptionInput.trim();
@@ -892,24 +872,24 @@ export function MailboxModal({
     };
     setActiveItem(updatedItem);
 
-    const exists = items.some(
+    const exists = internalItemsRef.current.some(
       (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
     );
     const updated = exists
-      ? items.map((i) =>
+      ? internalItemsRef.current.map((i) =>
           i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
             ? updatedItem
             : i
         )
-      : [...items, updatedItem];
+      : [...internalItemsRef.current, updatedItem];
     updateItems(updated);
-    void syncItemsToCloud(updated);
+    await syncItemsToCloud(updated);
     setIsEditingPhotoOnCard(false);
-    showToast("Photo & caption saved! 📸");
+    showToast("Photo & caption saved to database! 📸✨");
   };
 
   // Handle universal message edit on active card (all puppet types)
-  const handleSaveCardMessage = () => {
+  const handleSaveCardMessage = async () => {
     if (!activeItem) return;
     const updatedTitle = editCardTitle.trim() || activeItem.title;
     const updatedSender = editCardSender.trim() || (activeItem.sender !== "Your Special Person" ? activeItem.sender : "") || "";
@@ -928,21 +908,21 @@ export function MailboxModal({
     };
     setActiveItem(updatedItem);
 
-    const exists = items.some(
+    const exists = internalItemsRef.current.some(
       (i) => i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
     );
     const updated = exists
-      ? items.map((i) =>
+      ? internalItemsRef.current.map((i) =>
           i.id === activeItem.id || (activeItem.puppetId && i.puppetId === activeItem.puppetId)
             ? updatedItem
             : i
         )
-      : [...items, updatedItem];
+      : [...internalItemsRef.current, updatedItem];
 
     updateItems(updated);
-    void syncItemsToCloud(updated);
+    await syncItemsToCloud(updated);
     setIsEditingCardMessage(false);
-    showToast("Message updated! ✨");
+    showToast("Message updated & saved to database! ✨");
   };
 
   // Handle deleting or clearing element from active card
@@ -1028,37 +1008,18 @@ export function MailboxModal({
         await saveAudioBlob(storageKey, audioBlob);
 
         // 2. Playable preview for sender immediately
-        const localBlobUrl = URL.createObjectURL(audioBlob);
-
-        let base64Url = "";
-        try {
-          base64Url = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onerror = () => reject(reader.error);
-            reader.onload = () => resolve(reader.result as string);
-            reader.readAsDataURL(audioBlob);
-          });
-        } catch {}
+        const base64Url = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(reader.error);
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(audioBlob);
+        });
 
         if (base64Url) setNewAudioBase64(base64Url);
-        setNewAudioUrl(base64Url || localBlobUrl);
+        setNewAudioUrl(base64Url);
         setVoiceUploadStatus("done");
         setIsUploadingVoice(false);
         showToast("Voice note recorded! 🎙️✨");
-
-        // 3. Upload to Supabase cloud storage in background
-        (async () => {
-          try {
-            const cloudUrl = await uploadGiftFile(audioBlob, audioBlob.type);
-            if (cloudUrl && cloudUrl.startsWith("http")) {
-              setNewAudioUrl(cloudUrl);
-              showToast("🎉 Voice note synced to cloud! Receiver can hear it ✨");
-              console.log("[Voice Note] Synced to Supabase:", cloudUrl);
-            }
-          } catch (uploadErr) {
-            console.warn("[Voice Note] Background cloud upload deferred/failed:", uploadErr);
-          }
-        })();
       };
 
       mediaRecorder.start();
@@ -1087,45 +1048,25 @@ export function MailboxModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    showToast("Encoding audio... 🎵");
     const storageKey = `voice_audio_${Date.now()}`;
     lastAudioStorageKeyRef.current = storageKey;
     // 1. Immediately cache in IndexedDB
     await saveAudioBlob(storageKey, file);
 
     // 2. Playable preview for sender immediately
-    const localBlobUrl = URL.createObjectURL(file);
-
-    let base64Url: string | null = null;
-    if (file.size <= 10 * 1024 * 1024) {
-      try {
-        base64Url = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onerror = () => reject(reader.error);
-          reader.onload = () => resolve(reader.result as string);
-          reader.readAsDataURL(file);
-        });
-      } catch {}
-    }
+    const base64Url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error);
+      reader.onload = () => resolve(reader.result as string);
+      reader.readAsDataURL(file);
+    });
 
     if (base64Url) setNewAudioBase64(base64Url);
-    setNewAudioUrl(base64Url || localBlobUrl);
+    setNewAudioUrl(base64Url);
     setVoiceUploadStatus("done");
     setIsUploadingVoice(false);
-    showToast("Audio selected! 🎵✨");
-
-    // 3. Upload to Supabase in background
-    (async () => {
-      try {
-        const cloudUrl = await uploadGiftFile(file);
-        if (cloudUrl && cloudUrl.startsWith("http")) {
-          setNewAudioUrl(cloudUrl);
-          showToast("🎉 Audio synced to cloud! Receiver can hear it ✨");
-          console.log("[Audio Upload] Synced to Supabase:", cloudUrl);
-        }
-      } catch (uploadErr) {
-        console.warn("[Audio Upload] Background cloud upload deferred/failed:", uploadErr);
-      }
-    })();
+    showToast("Audio selected & ready! 🎵✨");
 
     if (e.target) e.target.value = "";
   };
@@ -1135,16 +1076,10 @@ export function MailboxModal({
     if (!file) return;
     setIsUploadingPhoto(true);
     try {
-      const localPreview = URL.createObjectURL(file);
-      setNewPhotoUrl(localPreview);
-      try {
-        const cloudUrl = await uploadGiftFile(file);
-        if (cloudUrl) setNewPhotoUrl(cloudUrl);
-      } catch (uploadErr) {
-        console.warn("Cloud photo upload deferred, stored locally", uploadErr);
-        const compressed = await imageFileToDataUrl(file);
-        setNewPhotoUrl(compressed);
-      }
+      showToast("Compressing photo... 📸");
+      const compressed = await imageFileToDataUrl(file, 1200, 0.82);
+      setNewPhotoUrl(compressed);
+      showToast("Photo selected & ready! 📸✨");
     } catch {
       showToast("Could not process this image. Please choose another photo.");
     } finally {
@@ -1263,11 +1198,11 @@ export function MailboxModal({
       updatedList = [...items, newItem];
     }
     updateItems(updatedList);
-    void syncItemsToCloud(updatedList);
+    await syncItemsToCloud(updatedList);
     showToast(
       theme === "putulkhela"
-        ? `🎭 Memory added to ${PUPPET_CATALOG[newPuppetId]?.nameBn || "puppet"}!`
-        : `🫧 Memory bubble added!`
+        ? `🎭 Memory added to ${PUPPET_CATALOG[newPuppetId]?.nameBn || "puppet"} & saved to database!`
+        : `🫧 Memory bubble added & saved to database!`
     );
 
     setNewTitle("");
@@ -1285,11 +1220,12 @@ export function MailboxModal({
     setIsAdding(false);
   };
 
-  const handleDeleteItem = (id: string) => {
-    const updated = items.filter((i) => i.id !== id);
+  const handleDeleteItem = async (id: string) => {
+    const updated = internalItemsRef.current.filter((i) => i.id !== id);
     updateItems(updated);
-    void syncItemsToCloud(updated);
+    await syncItemsToCloud(updated);
     if (activeItem?.id === id) setActiveItem(null);
+    showToast("Memory removed & database updated 🗑️");
   };
 
   const unlockedCount = items.filter((i) => poppedTreasureIds.has(i.id)).length;
@@ -1394,16 +1330,39 @@ export function MailboxModal({
               </button>
             )}
 
-            {/* Share / Seal Surprise Pill */}
+            {/* Direct Quick Save Button */}
+            {!isReceiver && (
+              <button
+                type="button"
+                onClick={handleQuickSaveMailbox}
+                disabled={isSavingMailbox}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-white text-xs font-bold shadow-md border border-emerald-400/50 backdrop-blur-xl transition-all cursor-pointer hover:scale-105 active:scale-95 bg-gradient-to-r from-emerald-600/90 to-teal-600/90 disabled:opacity-50"
+                title="Save all notes, photos & voice recordings to database"
+              >
+                {isSavingMailbox ? (
+                  <Loader2 size={13} className="animate-spin text-white" />
+                ) : (
+                  <Save size={13} />
+                )}
+                <span>Save 💾</span>
+              </button>
+            )}
+
+            {/* Save & Seal Surprise Pill */}
             {!isReceiver && onOpenShareModal && (
               <button
                 type="button"
-                onClick={onOpenShareModal}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-white text-xs font-bold shadow-md border border-amber-300/40 backdrop-blur-xl transition-all cursor-pointer hover:scale-105 active:scale-95 bg-gradient-to-r from-amber-500/90 to-rose-500/90"
-                title="Seal & Share Surprise Link"
+                onClick={handleSaveAndSealMailbox}
+                disabled={isSavingMailbox}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-white text-xs font-bold shadow-md border border-amber-300/50 backdrop-blur-xl transition-all cursor-pointer hover:scale-105 active:scale-95 bg-gradient-to-r from-amber-500/90 via-rose-500/90 to-pink-500/90 disabled:opacity-50 shadow-[0_0_15px_rgba(244,63,94,0.3)]"
+                title="Save all media, seal surprise and get share link"
               >
-                <span>💌</span>
-                <span className="hidden sm:inline">Share Surprise</span>
+                {isSavingMailbox ? (
+                  <Loader2 size={13} className="animate-spin text-white" />
+                ) : (
+                  <span>💌</span>
+                )}
+                <span className="hidden sm:inline">Save & Seal</span>
               </button>
             )}
 

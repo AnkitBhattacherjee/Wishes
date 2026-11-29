@@ -939,14 +939,15 @@ export default function RoomPage() {
   };
 
   const handleReturnToWish = () => {
-    navigate(`/wish${location.search}`, {
-      state: {
-        name,
-        occasion,
-        relationship,
-        wish,
-      },
-    });
+    const targetId = idParam || project.supabaseId || project.projectId || giftParam;
+    const params = new URLSearchParams();
+    if (targetId) params.set("id", targetId);
+    if (isReceiver || viewParam === "receiver") params.set("view", "receiver");
+    if (editParam) params.set("edit", editParam);
+    if (giftParam && !targetId) params.set("gift", giftParam);
+
+    const query = params.toString() ? `?${params.toString()}` : "";
+    navigate(`/wish${query}`);
   };
 
   // Candle flame coordinates on cake 1 in room1_cake1.png
